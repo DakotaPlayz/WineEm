@@ -32,7 +32,10 @@ jobs:
           git -C upstream-runtime checkout --detach FETCH_HEAD
           test "$(git -C upstream-runtime rev-parse HEAD)" = "$rev"
           python3 runtime/prepare.py upstream-runtime
-          git -C upstream-runtime diff > runtime-preview.patch
+          sudo apt-get update -qq
+          sudo apt-get install -y patchelf zstd
+          python3 runtime/relocate_assets.py upstream-runtime | tee runtime-assets-report.txt
+          git -C upstream-runtime diff -- . ':!app/src/main/assets/*.tzst' ':!app/src/main/assets/box64/*.tzst' > runtime-preview.patch
       - uses: gradle/actions/setup-gradle@v4
       - name: Build runtime APK
         working-directory: upstream-runtime
@@ -57,7 +60,7 @@ jobs:
           cp "$apk" out/WineEm-runtime-preview.apk
           cp upstream-runtime/LICENSE out/UPSTREAM-LICENSE.txt
           cp upstream-runtime/README.md out/UPSTREAM-CREDITS.md
-          cp runtime/upstream.lock runtime-preview.patch docs/runtime-preview.md out/
+          cp runtime/upstream.lock runtime-preview.patch runtime-assets-report.txt runtime/relocate_assets.py docs/runtime-preview.md out/
           (cd out && sha256sum WineEm-runtime-preview.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:

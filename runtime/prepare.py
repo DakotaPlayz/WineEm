@@ -11,8 +11,8 @@ gradle = app / "build.gradle"
 s = gradle.read_text()
 assert "applicationId 'com.winlator'" in s
 s = s.replace("applicationId 'com.winlator'", f"applicationId '{package}'")
-s = re.sub(r'versionCode\s+\d+', 'versionCode 4', s, count=1)
-s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.1-runtime-preview"', s, count=1)
+s = re.sub(r'versionCode\s+\d+', 'versionCode 5', s, count=1)
+s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.2-runtime-preview"', s, count=1)
 gradle.write_text(s)
 # Preserve Java package and JNI symbol names; only change app identity and
 # app-specific paths/authorities. Do not rewrite binary runtime assets.
@@ -110,3 +110,32 @@ edit("xenvironment/components/GuestProgramLauncherComponent.java",
      """File executable = new File(rootDir, "usr/local/bin/box64");
         android.util.Log.i("WineEmRuntime", "Box64 exists=" + executable.exists() + " executable=" + executable.canExecute());
         String command = executable.getPath()+" "+guestExecutable;""")
+
+# Refresh the root filesystem from the relocated assets on upgrade.
+edit("xenvironment/RootFSInstaller.java",
+     "public static final byte LATEST_VERSION = 23;",
+     "public static final byte LATEST_VERSION = 24;")
+edit("xenvironment/components/GuestProgramLauncherComponent.java",
+     'if (!box64Version.equals(currentBox64Version)) {',
+     '''File executable = new File(RootFS.find(context).getRootDir(), "usr/local/bin/box64");
+        if (!box64Version.equals(currentBox64Version) || !executable.isFile() || !preferences.getBoolean("wineem_relocated_box64", false)) {''')
+edit("xenvironment/components/GuestProgramLauncherComponent.java",
+     'preferences.edit().putString("current_box64_version", box64Version).apply();',
+     '''if (!executable.isFile() || !executable.canExecute())
+                throw new IllegalStateException("Box64 extraction failed: " + executable + " exists=" + executable.exists());
+            preferences.edit().putString("current_box64_version", box64Version).putBoolean("wineem_relocated_box64", true).apply();''')
+edit("xenvironment/components/GuestProgramLauncherComponent.java",
+     'android.util.Log.i("WineEmRuntime", "Box64 exists=" + executable.exists() + " executable=" + executable.canExecute());',
+     '''String details = "Box64 exists=" + executable.exists() + " executable=" + executable.canExecute() + " bytes=" + executable.length();
+        android.util.Log.i("WineEmRuntime", details);
+        ProcessHelper.reportDiagnostic(details);
+        if (!executable.isFile() || !executable.canExecute()) throw new IllegalStateException(details);''')
+edit("core/ProcessHelper.java",
+     "    public static void removeAllDebugCallbacks() {",
+     """    public static void reportDiagnostic(String line) {
+        synchronized (debugCallbacks) {
+            for (Callback<String> callback : debugCallbacks) callback.call(line);
+        }
+    }
+
+    public static void removeAllDebugCallbacks() {""")
