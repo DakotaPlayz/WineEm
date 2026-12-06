@@ -24,6 +24,20 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Install Android SDK packages
         run: sdkmanager --list_installed
+      - name: Build Windows GUI smoke executables
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
+          mkdir -p smoke-out/classes
+          i686-w64-mingw32-gcc -Os -s -mwindows smoke/windows-smoke.c -o smoke-out/wineem-smoke-x86.exe -luser32
+          x86_64-w64-mingw32-gcc -Os -s -mwindows smoke/windows-smoke.c -o smoke-out/wineem-smoke-x64.exe -luser32
+          javac -d smoke-out/classes app/src/main/java/io/github/dakotaplayz/wineem/PeInfo.java smoke/PeInfoSmoke.java
+          java -cp smoke-out/classes PeInfoSmoke smoke-out/wineem-smoke-x86.exe smoke-out/wineem-smoke-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WineEm-Windows-smoke
+          path: smoke-out/*.exe
+          if-no-files-found: error
       - name: Build and lint
         run: gradle :app:assembleDebug :app:lintDebug
       - uses: actions/upload-artifact@v4
