@@ -5,17 +5,17 @@ import re
 import sys
 
 root = pathlib.Path(sys.argv[1])
-package = "io.github.dakotaplayz.wineem.runtime"
+package = "io.wineem.rt"
 app = root / "app"
 gradle = app / "build.gradle"
 s = gradle.read_text()
 assert "applicationId 'com.winlator'" in s
 s = s.replace("applicationId 'com.winlator'", f"applicationId '{package}'")
-s = re.sub(r'versionCode\s+\d+', 'versionCode 6', s, count=1)
-s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.3-runtime-preview"', s, count=1)
+s = re.sub(r'versionCode\s+\d+', 'versionCode 7', s, count=1)
+s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.4-runtime-preview"', s, count=1)
 gradle.write_text(s)
 # Preserve Java package and JNI symbol names; only change app identity and
-# app-specific paths/authorities. Do not rewrite binary runtime assets.
+# app-specific paths/authorities. Binary runtime assets are relocated by relocate_assets.py.
 for base in (app / "src/main/java", app / "src/main/cpp", app / "src/main/res"):
     for p in base.rglob("*"):
         if not p.is_file() or p.suffix not in {".java", ".c", ".h", ".cpp", ".hpp", ".xml", ".kt", ".sh", ".txt"}:
@@ -114,7 +114,7 @@ edit("xenvironment/components/GuestProgramLauncherComponent.java",
 # Refresh the root filesystem from the relocated assets on upgrade.
 edit("xenvironment/RootFSInstaller.java",
      "public static final byte LATEST_VERSION = 23;",
-     "public static final byte LATEST_VERSION = 24;")
+     "public static final byte LATEST_VERSION = 25;")
 edit("xenvironment/components/GuestProgramLauncherComponent.java",
      'if (!box64Version.equals(currentBox64Version)) {',
      '''File executable = new File(RootFS.find(context).getRootDir(), "usr/local/bin/box64");

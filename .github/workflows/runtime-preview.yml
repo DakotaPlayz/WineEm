@@ -35,7 +35,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y patchelf zstd
           python3 runtime/relocate_assets.py upstream-runtime | tee runtime-assets-report.txt
-          git -C upstream-runtime diff -- . ':!app/src/main/assets/*.tzst' ':!app/src/main/assets/box64/*.tzst' > runtime-preview.patch
+          git -C upstream-runtime diff -- . ':(exclude,glob)app/src/main/assets/**/*.tzst' > runtime-preview.patch
       - uses: gradle/actions/setup-gradle@v4
       - name: Build runtime APK
         working-directory: upstream-runtime
@@ -46,7 +46,7 @@ jobs:
           set -eu
           apk=upstream-runtime/app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | head -n 8
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "name='io.github.dakotaplayz.wineem.runtime'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "name='io.wineem.rt'"
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:

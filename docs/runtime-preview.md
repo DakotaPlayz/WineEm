@@ -31,3 +31,11 @@ page-size compatibility, and guest execution are not yet verified on-device.
 No proprietary Wizard101 files are included. Do not claim the runtime works
 until both build and on-device execution are confirmed. The source build may
 need fixes; the upstream UI is intentional for the initial runtime milestone.
+
+## 0.3.4 preview identity and path relocation
+The preview now uses Android application ID `io.wineem.rt`, which is exactly
+as long as `com.winlator`. This allows fixed-width relocation of compiled
+absolute filesystem paths without shifting ELF offsets. It installs separately
+from previous WineEm runtime previews; create a fresh container. The build
+checks that the bundled wineserver actually contains and receives the path
+relocation. This is not an on-device verification.

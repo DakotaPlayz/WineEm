@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Relocate ARM64 ELF interpreters and absolute symlinks in pinned runtime archives."""
+"""Relocate embedded runtime paths, ELF interpreters and symlinks in pinned archives."""
 import io
 import pathlib
 import struct
@@ -9,10 +9,25 @@ import tarfile
 import tempfile
 
 assets = pathlib.Path(sys.argv[1]) / "app/src/main/assets"
-package = "io.github.dakotaplayz.wineem.runtime"
+package = "io.wineem.rt"
 old_prefixes = ("/data/data/com.winlator", "/data/user/0/com.winlator")
 new_prefix = "/data/data/" + package
 root_path = new_prefix + "/files/rootfs"
+
+# The preview application ID is deliberately the same byte length as the
+# upstream ID. Fixed-width replacement preserves ELF offsets and string tables.
+assert len(package.encode()) == len(b"com.winlator")
+binary_paths = [(old.encode(), old.replace("com.winlator", package).encode())
+                for old in old_prefixes]
+assert all(len(old) == len(new) for old, new in binary_paths)
+
+def relocate_bytes(data):
+    count = 0
+    for old, new in binary_paths:
+        count += data.count(old)
+        data = data.replace(old, new)
+    return data, count
+
 
 def relocate(value):
     for old in old_prefixes:
@@ -41,8 +56,7 @@ def interpreter(data):
 def clean(name):
     return name.removeprefix("./").lstrip("/")
 
-archives = [assets / "rootfs.tzst", assets / "rootfs_patches.tzst",
-            *sorted((assets / "box64").glob("*.tzst"))]
+archives = [assets / "rootfs.tzst", *sorted(p for p in assets.rglob("*.tzst") if p != assets / "rootfs.tzst")]
 with tempfile.TemporaryDirectory() as temp:
     tmp = pathlib.Path(temp)
     raw = tmp / "source.tar"
@@ -53,6 +67,8 @@ with tempfile.TemporaryDirectory() as temp:
         loaders = [clean(m.name) for m in tf if pathlib.PurePosixPath(m.name).name == "ld-linux-aarch64.so.1"]
     print("RootFS AArch64 loaders:", loaders, flush=True)
     box_found = False
+    wineserver_found = False
+    wineserver_relocated = False
     for archive in archives:
         if archive != archives[0]:
             subprocess.run(["zstd", "-q", "-d", "-f", str(archive), "-o", str(raw)], check=True)
@@ -60,7 +76,7 @@ with tempfile.TemporaryDirectory() as temp:
         with tarfile.open(raw) as src, tarfile.open(out, "w", format=tarfile.PAX_FORMAT) as dst:
             for entry in src:
                 name = clean(entry.name)
-                if entry.issym():
+                if entry.issym() or entry.islnk():
                     old = entry.linkname
                     entry.linkname = relocate(old)
                     if old != entry.linkname:
@@ -81,10 +97,17 @@ with tempfile.TemporaryDirectory() as temp:
                 if is_box:
                     box_found = True
                     print("Box64 archive entry:", archive.name, name, "size", entry.size, flush=True)
+                data, path_count = relocate_bytes(f.read())
+                if name.endswith("/bin/wineserver") or name == "wineserver":
+                    wineserver_found = True
+                    wineserver_relocated |= bool(path_count)
+                    print("Wineserver embedded path replacements:", path_count, name, flush=True)
+                if path_count:
+                    changed += 1
+                    print("Relocated embedded paths:", name, path_count, flush=True)
                 if not is_arm_elf:
-                    dst.addfile(entry, f)
+                    dst.addfile(entry, io.BytesIO(data))
                     continue
-                data = f.read()
                 old = interpreter(data)
                 new = relocate(old) if old else None
                 if old == "/lib/ld-linux-aarch64.so.1" and loaders:
@@ -105,5 +128,7 @@ with tempfile.TemporaryDirectory() as temp:
         if changed:
             subprocess.run(["zstd", "-q", "-T2", "-6", "-f", str(out), "-o", str(archive)], check=True)
         print(archive.name, "relocated entries:", changed, flush=True)
+    if not wineserver_found or not wineserver_relocated:
+        raise RuntimeError("Expected a bundled wineserver with an upstream absolute path; inspect archive report")
     if not box_found:
         raise RuntimeError("No Box64 executable entry found in runtime assets")
