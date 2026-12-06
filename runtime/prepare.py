@@ -11,8 +11,8 @@ gradle = app / "build.gradle"
 s = gradle.read_text()
 assert "applicationId 'com.winlator'" in s
 s = s.replace("applicationId 'com.winlator'", f"applicationId '{package}'")
-s = re.sub(r'versionCode\s+\d+', 'versionCode 8', s, count=1)
-s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.5-runtime-preview"', s, count=1)
+s = re.sub(r'versionCode\s+\d+', 'versionCode 9', s, count=1)
+s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.6-runtime-preview"', s, count=1)
 gradle.write_text(s)
 # Preserve Java package and JNI symbol names; only change app identity and
 # app-specific paths/authorities. Binary runtime assets are relocated by relocate_assets.py.
@@ -253,3 +253,67 @@ edit("widget/InputControlsView.java",
                     handleInputEvent(opposite.getBinding(), false, 0);
                 }
                 if (controllerBinding != null) handleInputEvent(controllerBinding.getBinding(), true, values[i]);""")
+
+# A mapped controller must get the same first chance for axes that it
+# already gets for button presses. The native gamepad handler can otherwise
+# consume joystick events before the profile ever receives them.
+edit("XServerDisplayActivity.java",
+     """        return !winHandler.onGenericMotionEvent(event) && !touchpadView.onExternalMouseEvent(event) && super.dispatchGenericMotionEvent(event);""",
+     """        if (inputControlsView != null && inputControlsView.getProfile() != null &&
+            ExternalController.isJoystickDevice(event) && inputControlsView.onGenericMotionEvent(event)) return true;
+        if (winHandler.onGenericMotionEvent(event) || touchpadView.onExternalMouseEvent(event)) return true;
+        return super.dispatchGenericMotionEvent(event);""")
+
+# Drive cursor motion on the same thread that receives the axis events;
+# reset motion on profile changes, and use the currently selected speed.
+edit("widget/InputControlsView.java",
+     "    private Timer mouseMoveTimer;",
+     """    private boolean mouseMoveScheduled;
+    private final Runnable mouseMoveTick = new Runnable() {
+        @Override public void run() {
+            mouseMoveScheduled = false;
+            if (profile == null || xServer == null || !isAttachedToWindow()) return;
+            if (mouseMoveOffset.x == 0 && mouseMoveOffset.y == 0) return;
+            float speed = profile.getCursorSpeed();
+            if (Float.isNaN(speed) || Float.isInfinite(speed) || speed <= 0) speed = 1f;
+            int dx = Math.round(mouseMoveOffset.x * 10 * speed);
+            int dy = Math.round(mouseMoveOffset.y * 10 * speed);
+            if (dx != 0 || dy != 0) xServer.injectPointerMoveDelta(dx, dy);
+            createMouseMoveTimer();
+        }
+    };""")
+edit("widget/InputControlsView.java",
+     """    public synchronized void setProfile(ControlsProfile profile) {
+        if (profile != null) {""",
+     """    public synchronized void setProfile(ControlsProfile profile) {
+        removeCallbacks(mouseMoveTick);
+        mouseMoveScheduled = false;
+        mouseMoveOffset.set(0, 0);
+        if (profile != null) {""")
+edit("widget/InputControlsView.java",
+     """    private void createMouseMoveTimer() {
+        if (profile != null && mouseMoveTimer == null) {
+            final float cursorSpeed = profile.getCursorSpeed();
+            mouseMoveTimer = new Timer();
+            mouseMoveTimer.schedule(new TimerTask() {
+                @Override
+                public void run() {
+                    xServer.injectPointerMoveDelta((int)(mouseMoveOffset.x * 10 * cursorSpeed), (int)(mouseMoveOffset.y * 10 * cursorSpeed));
+                }
+            }, 0, 1000 / 60);
+        }
+    }""",
+     """    private void createMouseMoveTimer() {
+        if (profile != null && xServer != null && isAttachedToWindow() && !mouseMoveScheduled &&
+            (mouseMoveOffset.x != 0 || mouseMoveOffset.y != 0)) {
+            mouseMoveScheduled = true;
+            if (!postDelayed(mouseMoveTick, 1000 / 60)) mouseMoveScheduled = false;
+        }
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(mouseMoveTick);
+        mouseMoveScheduled = false;
+        mouseMoveOffset.set(0, 0);
+        super.onDetachedFromWindow();
+    }""")
