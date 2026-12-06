@@ -11,8 +11,8 @@ gradle = app / "build.gradle"
 s = gradle.read_text()
 assert "applicationId 'com.winlator'" in s
 s = s.replace("applicationId 'com.winlator'", f"applicationId '{package}'")
-s = re.sub(r'versionCode\s+\d+', 'versionCode 5', s, count=1)
-s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.2-runtime-preview"', s, count=1)
+s = re.sub(r'versionCode\s+\d+', 'versionCode 6', s, count=1)
+s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.3-runtime-preview"', s, count=1)
 gradle.write_text(s)
 # Preserve Java package and JNI symbol names; only change app identity and
 # app-specific paths/authorities. Do not rewrite binary runtime assets.
@@ -139,3 +139,68 @@ edit("core/ProcessHelper.java",
     }
 
     public static void removeAllDebugCallbacks() {""")
+
+# Preserve failures that used to trigger an immediate app restart.
+edit("XServerDisplayActivity.java",
+     "guestProgramLauncherComponent.setTerminationCallback((status) -> exit());",
+     """guestProgramLauncherComponent.setTerminationCallback((status) -> {
+            ProcessHelper.reportDiagnostic("Guest process exited with status " + status);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (status == 0) {
+                    exit();
+                } else {
+                    debugDialog.show();
+                }
+            });
+        });""")
+# A nonzero exit must not leave the modal preloader covering the diagnostic.
+edit("XServerDisplayActivity.java",
+     'private DebugDialog debugDialog;',
+     '''private DebugDialog debugDialog;
+    private PreloaderDialog wineemStartupDialog;''')
+edit("XServerDisplayActivity.java",
+     "final PreloaderDialog preloaderDialog = new PreloaderDialog(this);",
+     "final PreloaderDialog preloaderDialog = new PreloaderDialog(this);\n        wineemStartupDialog = preloaderDialog;")
+edit("XServerDisplayActivity.java",
+     "                } else {\n                    debugDialog.show();",
+     "                } else {\n                    if (wineemStartupDialog != null) wineemStartupDialog.close();\n                    debugDialog.show();")
+edit("xenvironment/components/GuestProgramLauncherComponent.java",
+     'int box64Logs = preferences.getInt("box64_logs", 0);',
+     'int box64Logs = Math.max(1, preferences.getInt("box64_logs", 0));')
+edit("xenvironment/components/GuestProgramLauncherComponent.java",
+     'String command = executable.getPath()+" "+guestExecutable;',
+     '''File loader = new File(rootDir, "lib/ld-linux-aarch64.so.1");
+        File canonicalLoader = new File(rootDir, "usr/lib/ld-linux-aarch64.so.1");
+        ProcessHelper.reportDiagnostic("ELF loader lib: exists=" + loader.exists() + " executable=" + loader.canExecute());
+        ProcessHelper.reportDiagnostic("ELF loader usr/lib: exists=" + canonicalLoader.exists() + " executable=" + canonicalLoader.canExecute());
+        ProcessHelper.reportDiagnostic("Starting Box64 guest.");
+        String command = executable.getPath()+" "+guestExecutable;''')
+# Save crash reason from Android itself on the next launch, including native crashes.
+edit("MainActivity.java",
+     "        setContentView(R.layout.main_activity);",
+     """        setContentView(R.layout.main_activity);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE);
+                for (android.app.ApplicationExitInfo info : am.getHistoricalProcessExitReasons(getPackageName(), 0, 5)) {
+                    int reason = info.getReason();
+                    if (reason != android.app.ApplicationExitInfo.REASON_CRASH && reason != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE && reason != android.app.ApplicationExitInfo.REASON_ANR) continue;
+                    android.content.SharedPreferences crashPrefs = getSharedPreferences("wineem_crash", MODE_PRIVATE);
+                    if (info.getTimestamp() <= crashPrefs.getLong("shown", 0L) || System.currentTimeMillis() - info.getTimestamp() > 86400000L) break;
+                    crashPrefs.edit().putLong("shown", info.getTimestamp()).apply();
+                    String report = "Android process exit reason: " + reason + "\\nStatus: " + info.getStatus() + "\\nDescription: " + info.getDescription() + "\\nProcess: " + info.getProcessName();
+                    new android.app.AlertDialog.Builder(this)
+                        .setTitle("Previous WineEm crash")
+                        .setMessage(report)
+                        .setPositiveButton("Copy", (d, w) -> {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("WineEm crash", report));
+                        })
+                        .setNegativeButton("Close", null).show();
+                    break;
+                }
+            } catch (Exception e) {
+                android.util.Log.e("WineEmRuntime", "Crash history unavailable", e);
+            }
+        }""")
