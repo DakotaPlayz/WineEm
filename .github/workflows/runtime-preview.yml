@@ -1,0 +1,67 @@
+name: WineEm standalone runtime preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'runtime/**'
+      - '.github/workflows/runtime-preview.yml'
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;24.0.8215888 cmake;3.22.1'
+      - name: Fetch pinned runtime source
+        shell: bash
+        run: |
+          set -eu
+          rev="$(tr -d '\r\n' < runtime/upstream.lock)"
+          git init upstream-runtime
+          git -C upstream-runtime remote add origin https://github.com/brunodev85/winlator-app.git
+          git -C upstream-runtime fetch --depth 1 origin "$rev"
+          git -C upstream-runtime checkout --detach FETCH_HEAD
+          test "$(git -C upstream-runtime rev-parse HEAD)" = "$rev"
+          python3 runtime/prepare.py upstream-runtime
+          git -C upstream-runtime diff > runtime-preview.patch
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build runtime APK
+        working-directory: upstream-runtime
+        run: bash gradlew :app:assembleDebug --stacktrace
+      - name: Verify runtime and package identity
+        shell: bash
+        run: |
+          set -eu
+          apk=upstream-runtime/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | head -n 8
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "name='io.github.dakotaplayz.wineem.runtime'"
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = z.namelist()
+              assert 'assets/rootfs.tzst' in names
+              assert any(n.startswith('assets/box64/') and n.endswith('.tzst') for n in names)
+              assert any(n.startswith('assets/dxwrapper/dxvk') for n in names)
+              assert any(n.startswith('lib/arm64-v8a/') for n in names)
+          PY
+          mkdir -p out
+          cp "$apk" out/WineEm-runtime-preview.apk
+          cp upstream-runtime/LICENSE out/UPSTREAM-LICENSE.txt
+          cp upstream-runtime/README.md out/UPSTREAM-CREDITS.md
+          cp runtime/upstream.lock runtime-preview.patch docs/runtime-preview.md out/
+          (cd out && sha256sum WineEm-runtime-preview.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WineEm-runtime-preview
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
