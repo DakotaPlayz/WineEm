@@ -11,8 +11,8 @@ gradle = app / "build.gradle"
 s = gradle.read_text()
 assert "applicationId 'com.winlator'" in s
 s = s.replace("applicationId 'com.winlator'", f"applicationId '{package}'")
-s = re.sub(r'versionCode\s+\d+', 'versionCode 7', s, count=1)
-s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.4-runtime-preview"', s, count=1)
+s = re.sub(r'versionCode\s+\d+', 'versionCode 8', s, count=1)
+s = re.sub(r'versionName\s+"[^"]+"', 'versionName "0.3.5-runtime-preview"', s, count=1)
 gradle.write_text(s)
 # Preserve Java package and JNI symbol names; only change app identity and
 # app-specific paths/authorities. Binary runtime assets are relocated by relocate_assets.py.
@@ -204,3 +204,52 @@ edit("MainActivity.java",
                 android.util.Log.e("WineEmRuntime", "Crash history unavailable", e);
             }
         }""")
+
+# Physical controller compatibility. Keep the public Z/RZ binding IDs stable
+# so existing ICP profiles continue to work on controllers using RX/RY.
+edit("inputcontrols/ExternalController.java",
+     """        state.thumbRX = getCenteredAxis(event, MotionEvent.AXIS_Z, historyPos);
+        state.thumbRY = getCenteredAxis(event, MotionEvent.AXIS_RZ, historyPos);""",
+     """        float zx = getCenteredStickAxis(event, MotionEvent.AXIS_Z, historyPos);
+        float zy = getCenteredStickAxis(event, MotionEvent.AXIS_RZ, historyPos);
+        float rx = getCenteredStickAxis(event, MotionEvent.AXIS_RX, historyPos);
+        float ry = getCenteredStickAxis(event, MotionEvent.AXIS_RY, historyPos);
+        // Prefer the active pair; reject unipolar trigger axes.
+        if (Math.max(Math.abs(rx), Math.abs(ry)) > Math.max(Math.abs(zx), Math.abs(zy))) {
+            state.thumbRX = rx;
+            state.thumbRY = ry;
+        } else {
+            state.thumbRX = zx;
+            state.thumbRY = zy;
+        }""")
+edit("inputcontrols/ExternalController.java",
+     """    public static float getCenteredAxis(MotionEvent event, int axis, int historyPos) {""",
+     """    private static float getCenteredStickAxis(MotionEvent event, int axis, int historyPos) {
+        InputDevice device = event.getDevice();
+        if (device == null) return 0;
+        InputDevice.MotionRange range = device.getMotionRange(axis, event.getSource());
+        if (range == null) range = device.getMotionRange(axis);
+        if (range == null || range.getMin() >= 0 || range.getMax() <= 0) return 0;
+        float value = historyPos < 0 ? event.getAxisValue(axis) : event.getHistoricalAxisValue(axis, historyPos);
+        return Math.abs(value) > Math.max(range.getFlat(), 0.25f) ? value : 0;
+    }
+
+    public static float getCenteredAxis(MotionEvent event, int axis, int historyPos) {""")
+edit("inputcontrols/ExternalController.java",
+     """        state.thumbLX = getCenteredAxis(event, MotionEvent.AXIS_X, historyPos);
+        state.thumbLY = getCenteredAxis(event, MotionEvent.AXIS_Y, historyPos);""",
+     """        state.thumbLX = getCenteredStickAxis(event, MotionEvent.AXIS_X, historyPos);
+        state.thumbLY = getCenteredStickAxis(event, MotionEvent.AXIS_Y, historyPos);""")
+# Release an opposite keyboard direction even if the stick crosses the center
+# between Android motion samples (do not reset continuous mouse movement).
+edit("widget/InputControlsView.java",
+     """                controllerBinding = controller.getControllerBinding(ExternalControllerBinding.getKeyCodeForAxis(axes[i], Mathf.sign(values[i])));
+                if (controllerBinding != null) handleInputEvent(controllerBinding.getBinding(), true, values[i]);""",
+     """                byte sign = Mathf.sign(values[i]);
+                controllerBinding = controller.getControllerBinding(ExternalControllerBinding.getKeyCodeForAxis(axes[i], sign));
+                ExternalControllerBinding opposite = controller.getControllerBinding(ExternalControllerBinding.getKeyCodeForAxis(axes[i], (byte)-sign));
+                if (opposite != null && opposite.getBinding().isKeyboard() && opposite.getBinding() != Binding.NONE &&
+                    (controllerBinding == null || opposite.getBinding() != controllerBinding.getBinding())) {
+                    handleInputEvent(opposite.getBinding(), false, 0);
+                }
+                if (controllerBinding != null) handleInputEvent(controllerBinding.getBinding(), true, values[i]);""")
